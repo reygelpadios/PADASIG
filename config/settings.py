@@ -1,10 +1,14 @@
 from pathlib import Path
 from decouple import Csv, config
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = config("SECRET_KEY")
 DEBUG = config("DEBUG", default=False, cast=bool)
-ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="127.0.0.1,localhost", cast=Csv())
+RAILWAY_PUBLIC_DOMAIN = config("RAILWAY_PUBLIC_DOMAIN", default="").strip()
+ALLOWED_HOSTS = list(config("ALLOWED_HOSTS", default="127.0.0.1,localhost", cast=Csv()))
+if RAILWAY_PUBLIC_DOMAIN and RAILWAY_PUBLIC_DOMAIN not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)
 INSTALLED_APPS = [
     "config.apps.PadasigAdminConfig", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles",
@@ -12,6 +16,7 @@ INSTALLED_APPS = [
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.locale.LocaleMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -35,11 +40,15 @@ TEMPLATES = [{
 WSGI_APPLICATION = "config.wsgi.application"
 DATABASES = {"default": {
     "ENGINE": "django.db.backends.postgresql",
-    "NAME": config("DB_NAME", default="padasig_dev"),
-    "USER": config("DB_USER", default="macbookpro"),
-    "PASSWORD": config("DB_PASSWORD", default=""),
-    "HOST": config("DB_HOST", default="127.0.0.1"),
-    "PORT": config("DB_PORT", default="5432"),
+    # Explicit DB_* values retain local compatibility. Railway's managed
+    # PostgreSQL PG* variables are accepted as safe fallbacks.
+    "NAME": config("DB_NAME", default=config("PGDATABASE", default="padasig_dev")),
+    "USER": config("DB_USER", default=config("PGUSER", default="macbookpro")),
+    "PASSWORD": config("DB_PASSWORD", default=config("PGPASSWORD", default="")),
+    "HOST": config("DB_HOST", default=config("PGHOST", default="127.0.0.1")),
+    "PORT": config("DB_PORT", default=config("PGPORT", default="5432")),
+    "CONN_MAX_AGE": config("DB_CONN_MAX_AGE", default=0 if DEBUG else 60, cast=int),
+    "CONN_HEALTH_CHECKS": True,
 }}
 AUTH_USER_MODEL = "accounts.User"
 AUTHENTICATION_BACKENDS = [
@@ -91,10 +100,21 @@ LOCALE_PATHS = [BASE_DIR / "locale"]
 TIME_ZONE = "Asia/Manila"
 USE_I18N = True
 USE_TZ = True
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if DEBUG
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
 # Beneficiary PDFs must not be served as public media, even in development.
-MEDIA_ROOT = BASE_DIR / "private_media"
+_configured_media_root = config("MEDIA_ROOT", default="").strip()
+MEDIA_ROOT = Path(_configured_media_root) if _configured_media_root else BASE_DIR / "private_media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
@@ -104,10 +124,27 @@ SENIOR_IDLE_SECONDS = 600
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_LOCK_SECONDS = 900
 DASHBOARD_LATEST_COUNT = 1
-PADASIG_PUBLIC_BASE_URL = config("PADASIG_PUBLIC_BASE_URL", default="http://127.0.0.1:8002")
-EMAIL_BACKEND = config(
-    "EMAIL_BACKEND",
-    default="django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend",
+PADASIG_PUBLIC_BASE_URL = config(
+    "PADASIG_PUBLIC_BASE_URL",
+    default=(
+        f"https://{RAILWAY_PUBLIC_DOMAIN}"
+        if RAILWAY_PUBLIC_DOMAIN
+        else "http://127.0.0.1:8002"
+    ),
+).rstrip("/")
+EMAIL_PROVIDER = config("EMAIL_PROVIDER", default="disabled").strip().lower()
+if EMAIL_PROVIDER not in {"disabled", "smtp", "brevo"}:
+    raise ImproperlyConfigured(
+        "EMAIL_PROVIDER must be one of: disabled, smtp, brevo."
+    )
+
+# EMAIL_PROVIDER is the only runtime provider switch. Non-SMTP providers use
+# Django's dummy backend so an unrelated send_mail() call cannot bypass the
+# explicitly selected delivery path.
+EMAIL_BACKEND = (
+    "django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_PROVIDER == "smtp"
+    else "django.core.mail.backends.dummy.EmailBackend"
 )
 EMAIL_HOST = config("EMAIL_HOST", default="")
 EMAIL_PORT = config("EMAIL_PORT", default=587, cast=int)
@@ -115,6 +152,25 @@ EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
 EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="PADASIG <no-reply@localhost>")
+BREVO_API_KEY = config("BREVO_API_KEY", default="")
+BREVO_API_URL = config(
+    "BREVO_API_URL", default="https://api.brevo.com/v3/smtp/email"
+).strip()
+BREVO_SENDER_EMAIL = config("BREVO_SENDER_EMAIL", default="").strip()
+BREVO_SENDER_NAME = config("BREVO_SENDER_NAME", default="PADASIG").strip()
+BREVO_TIMEOUT_SECONDS = config("BREVO_TIMEOUT_SECONDS", default=10, cast=int)
+BREVO_DAILY_SEND_LIMIT = config("BREVO_DAILY_SEND_LIMIT", default=300, cast=int)
+if EMAIL_PROVIDER == "brevo":
+    if not BREVO_API_KEY or not BREVO_SENDER_EMAIL:
+        raise ImproperlyConfigured(
+            "BREVO_API_KEY and BREVO_SENDER_EMAIL are required when EMAIL_PROVIDER=brevo."
+        )
+    if not BREVO_API_URL.startswith("https://"):
+        raise ImproperlyConfigured("BREVO_API_URL must use HTTPS.")
+    if BREVO_TIMEOUT_SECONDS <= 0 or BREVO_DAILY_SEND_LIMIT <= 0:
+        raise ImproperlyConfigured(
+            "BREVO_TIMEOUT_SECONDS and BREVO_DAILY_SEND_LIMIT must be positive."
+        )
 PASSWORD_RESET_TIMEOUT = config("ACCOUNT_ACTIVATION_TIMEOUT_SECONDS", default=172800, cast=int)
 INVITATION_MAX_ATTEMPTS = config("INVITATION_MAX_ATTEMPTS", default=5, cast=int)
 INVITATION_RETRY_BASE_SECONDS = config("INVITATION_RETRY_BASE_SECONDS", default=60, cast=int)
@@ -126,3 +182,24 @@ BULK_REGISTRATION_DRAFT_TTL_SECONDS = config("BULK_REGISTRATION_DRAFT_TTL_SECOND
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    SECURE_PROXY_SSL_HEADER = (
+        ("HTTP_X_FORWARDED_PROTO", "https")
+        if config("TRUST_PROXY_SSL_HEADER", default=True, cast=bool)
+        else None
+    )
+    SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=True, cast=bool)
+    SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = config(
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False, cast=bool
+    )
+    SECURE_HSTS_PRELOAD = config("SECURE_HSTS_PRELOAD", default=False, cast=bool)
+
+CSRF_TRUSTED_ORIGINS = tuple(
+    origin
+    for origin in config("CSRF_TRUSTED_ORIGINS", default="", cast=Csv())
+    if origin
+)
+if RAILWAY_PUBLIC_DOMAIN:
+    _railway_origin = f"https://{RAILWAY_PUBLIC_DOMAIN}"
+    if _railway_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS += (_railway_origin,)

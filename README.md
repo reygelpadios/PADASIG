@@ -301,16 +301,33 @@ python manage.py process_invitation_queue --watch --poll-seconds 2
 
 # One bounded pass, useful for scheduled jobs.
 python manage.py process_invitation_queue --limit 100
+
+# Safely resend one unactivated invitation. This invalidates its old activation
+# token and only requeues it; the worker performs the later provider delivery.
+python manage.py requeue_senior_invitation <invitation-uuid>
 ```
 
 For production, run the watch command under the process supervisor already used by the deployment (for example systemd, Supervisor, Docker Compose, or a platform worker process). Configure it as a separate long-running process with the same code, virtual environment, environment file, and database access as the web service. Restart it automatically on failure. Run `purge_bulk_registration_drafts` periodically, such as hourly. Multiple workers are safe: PostgreSQL row locks and per-invitation lock tokens prevent concurrent processing of the same invitation.
 
-Required production email configuration:
+Email delivery uses one explicit provider switch and defaults to disabled. For Railway Hobby, use Brevo's HTTPS API:
 
 ```dotenv
 PADASIG_PUBLIC_BASE_URL=https://your-padasig-host.example
-EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
-EMAIL_HOST=smtp.example
+EMAIL_PROVIDER=brevo
+BREVO_API_KEY=your-secret-from-the-deployment-vault
+BREVO_API_URL=https://api.brevo.com/v3/smtp/email
+BREVO_SENDER_EMAIL=verified-sender@example.gov.ph
+BREVO_SENDER_NAME=PADASIG
+BREVO_TIMEOUT_SECONDS=10
+BREVO_DAILY_SEND_LIMIT=300
+DEFAULT_FROM_EMAIL=PADASIG <verified-sender@example.gov.ph>
+```
+
+For local Gmail SMTP testing, switch only the provider and SMTP variables:
+
+```dotenv
+EMAIL_PROVIDER=smtp
+EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
 EMAIL_HOST_USER=your-smtp-user
 EMAIL_HOST_PASSWORD=your-secret-from-the-deployment-vault
@@ -318,4 +335,32 @@ EMAIL_USE_TLS=True
 DEFAULT_FROM_EMAIL=PADASIG <no-reply@example.gov.ph>
 ```
 
-Optional queue controls are documented in `.env.example`. Activation links use Django's password-reset token generator, expire according to `ACCOUNT_ACTIVATION_TIMEOUT_SECONDS`, and become invalid after the senior sets a password. The queue records Pending, Processing, Sent, and Failed states; automatic retry uses exponential backoff, while the result page can requeue only failed invitations without recreating accounts.
+Optional queue controls are documented in `.env.example`. Activation links use Django's password-reset token generator, expire according to `ACCOUNT_ACTIVATION_TIMEOUT_SECONDS`, and become invalid after the senior sets a password. The queue records Pending, Processing, Sent, and Failed states; automatic retry uses exponential backoff, while the result page can requeue only failed invitations without recreating accounts. Brevo transport outcomes that cannot be confirmed are excluded from automatic and bulk retry until its transactional log is checked.
+
+Set `EMAIL_PROVIDER=disabled` to make no real provider request. Invalid provider values stop startup, and delivery never falls back to another provider after a failure.
+
+## TextBee SMS workers and safe retries
+
+Publishing a live, explicitly confirmed SMS batch creates a durable outbox row;
+the publication request does not call TextBee. Run submission and delivery-state
+synchronization as separate processes:
+
+```bash
+python manage.py process_sms_dispatches --watch --poll-seconds 2
+python manage.py sync_sms_dispatches --watch --poll-seconds 15
+```
+
+For a controlled one-batch test, use `--limit 1` instead of `--watch`. Provider
+acceptance is stored as Submitted, not Delivered. Synchronization stores separate
+pending, dispatched, sent, delivered, failed, and unknown recipient counts.
+
+A failure known to have occurred before TextBee accepted the request can be
+returned to the queue without recreating the announcement:
+
+```bash
+python manage.py requeue_sms_dispatch <dispatch-id> --confirm
+```
+
+The command refuses submitted, provider-tracked, and unknown outcomes because a
+new request could duplicate notifications. It only requeues the record; a running
+submission worker may process it immediately.

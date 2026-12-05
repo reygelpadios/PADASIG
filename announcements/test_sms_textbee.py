@@ -12,7 +12,9 @@ from django.utils import timezone
 
 from accounts.models import Senior
 from benefits.models import Benefit
-from .dispatch import process_dispatch, queue_sms_dispatch, sync_dispatch
+from .dispatch import (
+    process_dispatch, queue_sms_dispatch, requeue_failed_dispatch, sync_dispatch,
+)
 from .models import Announcement, AnnouncementNotificationDispatch
 from .providers.textbee import TextBeeClient, TextBeeUncertainError
 from .services import publish_announcement
@@ -133,15 +135,36 @@ class SMSDispatchWorkflowTests(TestCase):
         self.assertEqual(dispatch.provider_batch_id, "batch-42")
         client.send_sms.assert_called_once_with(["+639171234567"], "PADASIG test message")
 
-        client.get_batch.return_value = {"data": {
+        client.get_batch.return_value = {"data": {"batch": {
             "status": "completed", "recipientCount": 1,
             "pendingCount": 0, "dispatchedCount": 0, "sentCount": 1,
             "deliveredCount": 1, "failureCount": 0, "unknownCount": 0,
-        }}
+        }}}
         sync_dispatch(dispatch.pk, client_factory=lambda: client)
         dispatch.refresh_from_db()
         self.assertEqual(dispatch.status, dispatch.Status.COMPLETED)
         self.assertEqual(dispatch.status_counts["delivered"], 1)
+
+    @override_settings(SMS_ENABLED=True)
+    def test_only_definitive_pre_acceptance_failure_can_be_requeued(self):
+        post = publish_announcement(self.draft(), self.actor)
+        dispatch = queue_sms_dispatch(post, self.actor, confirmed=True)
+        dispatch.status = dispatch.Status.FAILED
+        dispatch.error_code = "provider_rejected"
+        dispatch.error_message = "rejected"
+        dispatch.completed_at = timezone.now()
+        dispatch.save()
+
+        requeue_failed_dispatch(dispatch.pk)
+        dispatch.refresh_from_db()
+        self.assertEqual(dispatch.status, dispatch.Status.QUEUED)
+        self.assertFalse(dispatch.provider_batch_id)
+        self.assertEqual(dispatch.error_code, "")
+
+        dispatch.status = dispatch.Status.UNKNOWN
+        dispatch.save(update_fields=["status", "updated_at"])
+        with self.assertRaisesMessage(ValidationError, "must be synchronized"):
+            requeue_failed_dispatch(dispatch.pk)
 
     @override_settings(SMS_ENABLED=True)
     def test_uncertain_submission_is_not_queued_for_retry(self):

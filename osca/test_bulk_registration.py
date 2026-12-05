@@ -6,6 +6,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -13,13 +14,31 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
 from accounts.administration import ensure_administrator
-from accounts.invitations import claim_next_invitation
+from accounts.invitations import claim_next_invitation, deliver_invitation
 from accounts.models import BulkSeniorImport, Senior, SeniorInvitation
-from osca.bulk_registration import create_accounts_from_batch
+from osca.bulk_registration import create_accounts_from_batch, retry_failed_invitations
+
+
+class FakeBrevoResponse:
+    def __init__(self, body=b'{"messageId":"fictional-brevo-message"}'):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def getcode(self):
+        return 201
+
+    def read(self, _limit=-1):
+        return self.body
 
 
 @override_settings(
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    EMAIL_PROVIDER="smtp",
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     PADASIG_PUBLIC_BASE_URL="https://padasig.example.test",
 )
@@ -130,7 +149,7 @@ class BulkSeniorRegistrationTests(TestCase):
 
     def test_failed_email_can_be_manually_retried_without_new_accounts(self):
         batch = self.create_batch_accounts()
-        with patch("accounts.invitations.send_mail", side_effect=OSError("mail server unavailable")):
+        with patch("accounts.email_delivery.send_mail", side_effect=OSError("mail server unavailable")):
             call_command("process_invitation_queue", limit=2)
         self.assertEqual(batch.invitations.filter(status=SeniorInvitation.Status.FAILED).count(), 2)
         senior_count = Senior.objects.count()
@@ -138,6 +157,154 @@ class BulkSeniorRegistrationTests(TestCase):
         self.assertRedirects(response, reverse("osca:senior_bulk_result", args=[batch.pk]))
         self.assertEqual(Senior.objects.count(), senior_count)
         self.assertEqual(batch.invitations.filter(status=SeniorInvitation.Status.PENDING).count(), 2)
+
+    @override_settings(
+        EMAIL_PROVIDER="disabled",
+        EMAIL_BACKEND="django.core.mail.backends.dummy.EmailBackend",
+    )
+    def test_disabled_provider_is_not_recorded_as_delivery(self):
+        self.create_batch_accounts()
+        claimed = claim_next_invitation()
+        self.assertFalse(deliver_invitation(claimed))
+        claimed.refresh_from_db()
+        self.assertEqual(claimed.status, SeniorInvitation.Status.FAILED)
+        self.assertEqual(claimed.attempts, claimed.max_attempts)
+        self.assertIsNone(claimed.sent_at)
+        self.assertIn("disabled", claimed.last_error)
+
+    def test_zero_delivery_count_is_recorded_as_failure(self):
+        self.create_batch_accounts()
+        claimed = claim_next_invitation()
+        with patch("accounts.email_delivery.send_mail", return_value=0):
+            self.assertFalse(deliver_invitation(claimed))
+        claimed.refresh_from_db()
+        self.assertEqual(claimed.status, SeniorInvitation.Status.FAILED)
+        self.assertIsNone(claimed.sent_at)
+        self.assertIn("accepted no recipients", claimed.last_error)
+
+    @override_settings(
+        EMAIL_PROVIDER="brevo",
+        BREVO_API_KEY="test-key",
+        BREVO_API_URL="https://api.brevo.test/v3/smtp/email",
+        BREVO_SENDER_EMAIL="verified@example.test",
+        BREVO_SENDER_NAME="PADASIG",
+        BREVO_TIMEOUT_SECONDS=10,
+        BREVO_DAILY_SEND_LIMIT=300,
+    )
+    @patch("accounts.email_delivery.urlopen", return_value=FakeBrevoResponse())
+    def test_brevo_acceptance_preserves_queue_and_activation_link(self, mocked_open):
+        self.create_batch_accounts()
+        claimed = claim_next_invitation()
+
+        self.assertTrue(deliver_invitation(claimed))
+
+        claimed.refresh_from_db()
+        self.assertEqual(claimed.status, SeniorInvitation.Status.SENT)
+        self.assertEqual(claimed.delivery_provider, "brevo")
+        self.assertEqual(claimed.provider_message_id, "fictional-brevo-message")
+        self.assertFalse(claimed.delivery_uncertain)
+        request = mocked_open.call_args.args[0]
+        self.assertIn(b"https://padasig.example.test/activate/", request.data)
+
+    @override_settings(
+        EMAIL_PROVIDER="brevo",
+        BREVO_API_KEY="test-key",
+        BREVO_API_URL="https://api.brevo.test/v3/smtp/email",
+        BREVO_SENDER_EMAIL="verified@example.test",
+        BREVO_SENDER_NAME="PADASIG",
+        BREVO_TIMEOUT_SECONDS=10,
+        BREVO_DAILY_SEND_LIMIT=300,
+    )
+    @patch("accounts.email_delivery.urlopen", side_effect=TimeoutError("timed out"))
+    def test_uncertain_brevo_outcome_is_not_retried_or_duplicated(self, _mocked_open):
+        batch = self.create_batch_accounts()
+        claimed = claim_next_invitation()
+
+        self.assertFalse(deliver_invitation(claimed))
+
+        claimed.refresh_from_db()
+        self.assertEqual(claimed.status, SeniorInvitation.Status.FAILED)
+        self.assertTrue(claimed.delivery_uncertain)
+        self.assertEqual(claimed.attempts, claimed.max_attempts)
+        self.assertEqual(retry_failed_invitations(batch), 0)
+        next_invitation = claim_next_invitation()
+        self.assertIsNotNone(next_invitation)
+        self.assertNotEqual(next_invitation.pk, claimed.pk)
+
+    @override_settings(
+        EMAIL_PROVIDER="brevo",
+        BREVO_API_KEY="test-key",
+        BREVO_API_URL="https://api.brevo.test/v3/smtp/email",
+        BREVO_SENDER_EMAIL="verified@example.test",
+        BREVO_SENDER_NAME="PADASIG",
+        BREVO_TIMEOUT_SECONDS=10,
+        BREVO_DAILY_SEND_LIMIT=1,
+    )
+    @patch("accounts.email_delivery.urlopen")
+    def test_brevo_daily_safety_limit_defers_without_api_request(self, mocked_open):
+        batch = self.create_batch_accounts()
+        first, second = list(batch.invitations.order_by("created_at"))
+        first.status = SeniorInvitation.Status.SENT
+        first.sent_at = timezone.now()
+        first.delivery_provider = "brevo"
+        first.save(update_fields=[
+            "status", "sent_at", "delivery_provider", "updated_at",
+        ])
+
+        claimed = claim_next_invitation()
+        self.assertEqual(claimed.pk, second.pk)
+        self.assertFalse(deliver_invitation(claimed))
+
+        claimed.refresh_from_db()
+        self.assertEqual(claimed.status, SeniorInvitation.Status.FAILED)
+        self.assertFalse(claimed.delivery_uncertain)
+        self.assertLess(claimed.attempts, claimed.max_attempts)
+        self.assertGreater(claimed.next_attempt_at, timezone.now() + timedelta(hours=23))
+        mocked_open.assert_not_called()
+
+    def test_requeue_command_invalidates_old_token_without_sending(self):
+        self.create_batch_accounts()
+        invitation = SeniorInvitation.objects.select_related("senior__user").first()
+        user = invitation.senior.user
+        old_token = default_token_generator.make_token(user)
+        invitation.status = SeniorInvitation.Status.SENT
+        invitation.sent_at = timezone.now()
+        invitation.attempts = 1
+        invitation.save(update_fields=["status", "sent_at", "attempts", "updated_at"])
+
+        call_command("requeue_senior_invitation", str(invitation.pk))
+
+        invitation.refresh_from_db()
+        user.refresh_from_db()
+        self.assertFalse(default_token_generator.check_token(user, old_token))
+        self.assertEqual(invitation.status, SeniorInvitation.Status.PENDING)
+        self.assertEqual(invitation.attempts, 0)
+        self.assertIsNone(invitation.sent_at)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_uncertain_invitation_requires_provider_log_confirmation_to_requeue(self):
+        self.create_batch_accounts()
+        invitation = SeniorInvitation.objects.select_related("senior__user").first()
+        invitation.status = SeniorInvitation.Status.FAILED
+        invitation.delivery_uncertain = True
+        invitation.attempts = invitation.max_attempts
+        invitation.last_error = "Uncertain test outcome"
+        invitation.save(update_fields=[
+            "status", "delivery_uncertain", "attempts", "last_error", "updated_at",
+        ])
+
+        with self.assertRaises(CommandError):
+            call_command("requeue_senior_invitation", str(invitation.pk))
+
+        call_command(
+            "requeue_senior_invitation",
+            str(invitation.pk),
+            confirm_not_accepted=True,
+        )
+        invitation.refresh_from_db()
+        self.assertEqual(invitation.status, SeniorInvitation.Status.PENDING)
+        self.assertFalse(invitation.delivery_uncertain)
+        self.assertEqual(invitation.attempts, 0)
 
     def test_activation_is_single_use_and_expired_tokens_are_rejected(self):
         self.create_batch_accounts()

@@ -204,7 +204,7 @@ Key groups:
 - Core: `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `DB_*`.
 - SMS: `SMS_ENABLED`, `TEXTBEE_API_KEY`, `TEXTBEE_DEVICE_ID`, `TEXTBEE_BASE_URL`.
 - Assistant: `GEMINI_ENABLED`, `GEMINI_API_KEY`, `GEMINI_MODEL`, Gemini/chatbot rate limits.
-- Invitations: `PADASIG_PUBLIC_BASE_URL`, `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`.
+- Invitations: `PADASIG_PUBLIC_BASE_URL`, `EMAIL_PROVIDER`; SMTP variables for local Gmail, or `BREVO_API_KEY`, `BREVO_API_URL`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`, `BREVO_TIMEOUT_SECONDS`, and `BREVO_DAILY_SEND_LIMIT` for Railway Hobby.
 - Queue/import controls: activation timeout, retry counts/backoff, lock timeout, upload size/row limit and draft TTL.
 
 For multi-worker production, configure a shared Django cache backend so Gemini/application rate limits are global rather than process-local.

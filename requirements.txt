@@ -3,3 +3,5 @@ Pillow>=11.0,<13
 psycopg[binary]>=3.2,<4
 python-decouple>=3.8,<4
 google-genai>=1.0,<2
+gunicorn>=27.0,<28
+whitenoise>=6.12,<7

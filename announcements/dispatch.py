@@ -194,6 +194,8 @@ def process_dispatch(dispatch_id, *, client_factory=TextBeeClient):
 
 def _batch_data(payload):
     data = payload.get("data", payload) if isinstance(payload, dict) else {}
+    if isinstance(data, dict) and isinstance(data.get("batch"), dict):
+        data = data["batch"]
     return data if isinstance(data, dict) else {}
 
 
@@ -225,6 +227,8 @@ def sync_dispatch(dispatch_id, *, client_factory=TextBeeClient):
     provider_status = str(data.get("status") or "unknown").lower()
     status_map = {
         "completed": dispatch.Status.COMPLETED,
+        "sent": dispatch.Status.COMPLETED,
+        "delivered": dispatch.Status.COMPLETED,
         "partial_success": dispatch.Status.PARTIAL_SUCCESS,
         "failed": dispatch.Status.FAILED,
         "unknown": dispatch.Status.UNKNOWN,
@@ -233,8 +237,16 @@ def sync_dispatch(dispatch_id, *, client_factory=TextBeeClient):
     }
     dispatch.status = status_map.get(provider_status, dispatch.Status.UNKNOWN)
     dispatch.status_counts = counts
-    dispatch.error_code = ""
-    dispatch.error_message = ""
+    provider_error = str(data.get("error") or "")[:500]
+    if dispatch.status == dispatch.Status.FAILED:
+        dispatch.error_code = "provider_delivery_failed"
+        dispatch.error_message = provider_error or "TextBee reported that every recipient failed."
+    elif dispatch.status == dispatch.Status.PARTIAL_SUCCESS and counts["failed"]:
+        dispatch.error_code = "provider_partial_failure"
+        dispatch.error_message = provider_error or "TextBee reported one or more failed recipients."
+    else:
+        dispatch.error_code = ""
+        dispatch.error_message = ""
     if dispatch.status in {
         dispatch.Status.COMPLETED, dispatch.Status.PARTIAL_SUCCESS, dispatch.Status.FAILED
     }:
@@ -243,4 +255,50 @@ def sync_dispatch(dispatch_id, *, client_factory=TextBeeClient):
         "status", "status_counts", "error_code", "error_message",
         "completed_at", "updated_at",
     ])
+    return dispatch
+
+
+@transaction.atomic
+def requeue_failed_dispatch(dispatch_id):
+    """Requeue only failures that TextBee definitively did not accept."""
+    dispatch = (
+        AnnouncementNotificationDispatch.objects.select_for_update()
+        .select_related("announcement")
+        .get(pk=dispatch_id)
+    )
+    if dispatch.status == dispatch.Status.QUEUED:
+        return dispatch
+    if dispatch.status != dispatch.Status.FAILED:
+        raise ValidationError(
+            "Only a definitively failed SMS dispatch can be requeued. "
+            "Submitted or unknown outcomes must be synchronized instead."
+        )
+    if dispatch.provider_batch_id:
+        raise ValidationError(
+            "This dispatch has a TextBee batch ID and must be synchronized, not resent."
+        )
+    if dispatch.error_code not in {"configuration_error", "provider_rejected"}:
+        raise ValidationError("This failure is not known to be safe for automatic retry.")
+    if (
+        dispatch.announcement.removed_at
+        or dispatch.announcement.workflow_state != Announcement.WorkflowState.PUBLISHED
+    ):
+        raise ValidationError("The announcement is no longer eligible for SMS dispatch.")
+
+    dispatch.status = dispatch.Status.QUEUED
+    dispatch.status_counts = {"queued": dispatch.recipient_count}
+    dispatch.error_code = ""
+    dispatch.error_message = ""
+    dispatch.completed_at = None
+    dispatch.save(update_fields=[
+        "status", "status_counts", "error_code", "error_message",
+        "completed_at", "updated_at",
+    ])
+    AnnouncementAuditLog.objects.create(
+        announcement=dispatch.announcement,
+        actor=dispatch.recorded_by,
+        action="sms_retry_queued",
+        revision_number=dispatch.announcement.revision_number,
+        metadata={"dispatch_id": dispatch.pk},
+    )
     return dispatch

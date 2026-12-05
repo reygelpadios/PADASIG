@@ -215,11 +215,18 @@ def create_accounts_from_batch(*, actor, batch_id):
 
 
 def retry_failed_invitations(batch):
-    return batch.invitations.filter(status=SeniorInvitation.Status.FAILED).update(
+    # A transport failure may occur after a provider accepted the message.
+    # Those rows require provider-log reconciliation before any manual resend.
+    return batch.invitations.filter(
+        status=SeniorInvitation.Status.FAILED,
+        delivery_uncertain=False,
+    ).update(
         status=SeniorInvitation.Status.PENDING,
         attempts=0,
         next_attempt_at=timezone.now(),
         locked_at=None,
         lock_token=None,
         last_error="",
+        delivery_provider="",
+        provider_message_id="",
     )
