@@ -63,7 +63,7 @@ export default defineRailway((ctx) => {
     source: repository,
     // Static collection needs Django settings but never signs sessions or
     // tokens. Keep the real runtime SECRET_KEY out of the image build.
-    build: `${install} && SECRET_KEY=build-only-collectstatic-key python manage.py collectstatic --noinput`,
+    build: `${install} && SECRET_KEY=build-only-collectstatic-key EMAIL_PROVIDER=disabled GEMINI_ENABLED=False SMS_ENABLED=False python manage.py collectstatic --noinput`,
     start: "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 60 --access-logfile - --error-logfile -",
     preDeploy: "python manage.py migrate --noinput && python manage.py setup_osca_roles",
     healthcheck: "/health/",
