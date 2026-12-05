@@ -188,6 +188,10 @@ if not DEBUG:
         else None
     )
     SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=True, cast=bool)
+    # Railway's internal startup probe is plain HTTP. Exempt only this
+    # non-sensitive endpoint while keeping HTTPS redirects on every portal
+    # and administrator route.
+    SECURE_REDIRECT_EXEMPT = [r"^health/$"]
     SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
     SECURE_HSTS_INCLUDE_SUBDOMAINS = config(
         "SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False, cast=bool
