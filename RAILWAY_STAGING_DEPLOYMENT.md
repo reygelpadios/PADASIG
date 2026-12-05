@@ -1,22 +1,33 @@
 # PADASIG Railway Staging Deployment Guide
 
-This guide prepares a **fictional-data-only staging/demo environment**. It does not authorize a deployment or external notification. The five-digit Senior ID format remains unchanged.
+This guide operates the deployed **fictional-data-only staging/demo environment**. The five-digit Senior ID format remains unchanged.
+
+## Current deployment
+
+- URL: `https://padasig-staging.up.railway.app`
+- Project/environment: `supportive-freedom` / `staging`
+- GitHub source branch: `railway-staging`
+- Services: Django web, PostgreSQL, Brevo invitation worker, TextBee dispatch worker, and TextBee status-sync worker
+- Volumes: 5 GB PostgreSQL and 1 GB private media at `/app/private_media`
+- Billing controls: $10 hard limit and $8 alert (Railway does not accept the requested $7.50 decimal threshold)
+- Automatic deployment: verified by pushing commit `91b278c` to `railway-staging`
+- Backups: unavailable to create or schedule on Hobby in the current Railway UI; Pro is required. Do not upgrade solely for this demo without a separate cost decision.
 
 ## Safety defaults
 
 - `DEBUG=False`
-- `SMS_ENABLED=False`
-- `GEMINI_ENABLED=False` until separately approved
-- `EMAIL_PROVIDER=disabled`
-- Email, SMS dispatch, and SMS synchronization workers at **zero replicas / not deployed**
+- `SMS_ENABLED=True` with dispatch still gated by explicit publication confirmation
+- `GEMINI_ENABLED=True`
+- `EMAIL_PROVIDER=brevo`
+- Email, SMS dispatch, and SMS synchronization workers at one replica each
 - One Gunicorn web worker until a shared Redis cache is configured
 - No actual senior citizen records
 
-The disabled provider makes no email request and does not print activation links. Do not start the invitation worker until either Brevo HTTPS or local SMTP is configured for an approved fictional-recipient test.
+The staging database starts empty. Workers remain idle until an authorized staff action creates a queued invitation or explicitly confirms a live SMS batch. Use only fictional recipients approved for the demonstration.
 
 ## Repository deployment configuration
 
-Railway's current Infrastructure as Code file is `.railway/railway.ts`. It describes PostgreSQL, the web service, and three workers. The workers intentionally start with zero replicas. Review a plan before applying it:
+Railway's current Infrastructure as Code file is `.railway/railway.ts`. It describes PostgreSQL, the web service, private media, and three workers. Review a plan before applying future changes:
 
 ```bash
 railway login
@@ -24,19 +35,41 @@ railway link
 railway config plan
 ```
 
-Do **not** run `railway config apply` until the plan, variables, service names, region, and costs are approved. You may instead create the services manually using the exact settings below.
+Do **not** run another `railway config apply` until its plan has been reviewed. Runtime secrets are set directly on the staging services and must never be copied into this file or Git.
 
-### Verified Railway preflight — 5 December 2026
+### Historical preflight and completed deployment — 5 December 2026
 
-- Railway CLI `5.77.1` is installed and authenticated.
-- The workspace is linked to the one existing Railway project, `supportive-freedom`, its `production` environment, and the existing `PADASIG` service. No new project was created.
-- Read-only inspection found no PostgreSQL service, private-media volume, or public domain. The existing application deployment is stopped/crashed and has no configured build, start, pre-deploy, or health-check command.
-- Railway reports the existing deployment under the Trial plan. Confirm or upgrade to Hobby and set a usage limit before the first staging deployment.
+- Railway CLI `5.77.2` is installed and authenticated.
+- The workspace uses the existing `supportive-freedom` project and a dedicated `staging` environment. No duplicate project was created.
+- PostgreSQL, persistent private media, the public domain, and all workers are deployed and healthy.
+- The workspace is on Hobby with the spending controls recorded above.
 - The first IaC plan would have replaced the existing service because its name did not match. The configuration was corrected to update `PADASIG` in place and preserve its GitHub source.
-- The final `railway config plan --file .railway/railway.ts --environment production` completed with no diagnostics and no destructive changes. It plans only the existing service update plus PostgreSQL, a 1 GB private-media volume, and three zero-replica workers.
-- The plan has **not** been applied. No domain, variable, database, volume, deployment, worker, email, SMS, or Gemini request was created or changed.
+- The final staging IaC plan completed with no diagnostics and no pending changes after apply.
+- Migrations, static collection, HTTPS health checks, provider configuration, and GitHub automatic deployment were verified. No real email or SMS was sent during deployment.
 
 The Railway TypeScript SDK is pinned as a development dependency in `package.json`; `node_modules/` is ignored.
+
+## Stop or resume the demonstration environment
+
+These commands affect only the dedicated `staging` environment. Scaling the four application services to zero stops compute charges from them while retaining PostgreSQL and both volumes:
+
+```bash
+railway service scale --service PADASIG --environment staging us-east=0
+railway service scale --service padasig-email-worker --environment staging us-east=0
+railway service scale --service padasig-sms-dispatch-worker --environment staging us-east=0
+railway service scale --service padasig-sms-sync-worker --environment staging us-east=0
+```
+
+Before the demonstration, restore one replica for each service:
+
+```bash
+railway service scale --service PADASIG --environment staging us-east=1
+railway service scale --service padasig-email-worker --environment staging us-east=1
+railway service scale --service padasig-sms-dispatch-worker --environment staging us-east=1
+railway service scale --service padasig-sms-sync-worker --environment staging us-east=1
+```
+
+Do not delete the PostgreSQL service or either volume merely to stop compute. Deletion can make demo data unrecoverable, and Hobby cannot create backups in the current Railway UI.
 
 ## 1. Reuse the linked project safely
 

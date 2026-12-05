@@ -2,22 +2,38 @@
 
 **Audit date:** 5 December 2026  
 **Target:** Railway, Django 5.2 / PostgreSQL  
-**Staging/demo decision:** **CONDITIONALLY READY after Railway variables, volume, and an approved first deploy are configured**  
+**Staging/demo decision:** **DEPLOYED AND OPERATIONAL for controlled fictional-data testing**
 **Official production decision:** **NOT READY**
+
+## Staging deployment result — 5 December 2026
+
+- Public URL: `https://padasig-staging.up.railway.app`
+- Railway project/environment: `supportive-freedom` / `staging`
+- Source: GitHub branch `railway-staging`; a pushed health-check fix triggered automatic deployments successfully.
+- Healthy services: `PADASIG`, `Postgres`, `padasig-email-worker`, `padasig-sms-dispatch-worker`, and `padasig-sms-sync-worker` (one replica each).
+- Persistent storage: 5 GB PostgreSQL volume and 1 GB private-media volume mounted at `/app/private_media`.
+- Effective runtime: `DEBUG=False`, HTTPS redirect enabled, Brevo configured through `EMAIL_PROVIDER=brevo`, TextBee enabled/configured, and Gemini enabled/configured with the rotated key and `gemini-3.1-flash-lite`.
+- Runtime migrations completed successfully and the Administrator role was initialized. No seed command was run and no real notification was sent.
+- Public checks passed for `/health/`, senior login, OSCA login, and representative WhiteNoise CSS assets over HTTPS.
+- Focused mocked provider regression suite: **38/38 passed** (Brevo, Gemini, TextBee, and health checks). Migration drift check: no changes detected.
+- Railway Hobby billing guardrails: $10 hard limit and $8 alert. Railway accepts whole-dollar alerts, so the requested $7.50 alert could not be represented exactly. Current and estimated bill were both $0.00 when checked; container and storage usage each showed less than $0.01.
+- Backup blocker: Railway's current UI requires Pro to create manual backups or schedules. This applies to both PostgreSQL and private media. No plan upgrade was performed.
+
+The staging deployment is suitable for the one-time capstone demonstration with fictional data and approved test recipients. It is not an official production release because the historical full-suite failures, shared-cache limitation, and verified backup/restore requirement remain unresolved.
 
 ## Executive assessment
 
 PADASIG's core security and operational design is substantially developed, and the focused authentication, onboarding, account-management, bulk-registration, chatbot, and SMS test set passed. Local SMTP and TextBee are configured, and the project owner reports successful personal live-delivery tests. Those integrations were deliberately not called during this audit.
 
-The immediate staging infrastructure blockers have now been prepared in source: Gunicorn and WhiteNoise are pinned, production security settings are environment-driven, Railway PostgreSQL `PG*` variables are supported, private media has a configurable root, a minimal health endpoint exists, Python is pinned, and `.railway/railway.ts` describes the web/database/worker topology with notification workers at zero replicas. `RAILWAY_STAGING_DEPLOYMENT.md` is the authoritative manual setup guide. Nothing has been deployed.
+The immediate staging infrastructure blockers were remediated and deployed: Gunicorn and WhiteNoise are pinned, production security settings are environment-driven, Railway PostgreSQL references resolve correctly, private media uses a persistent volume, and the background workers run from the same isolated staging branch. `RAILWAY_STAGING_DEPLOYMENT.md` is the operational runbook.
 
-Official production deployment should not proceed yet because the full regression suite is failing, shared cache/production observability remain incomplete, backup restoration is unverified, and a historical local Git object contains previously committed secrets. Railway connectivity and the IaC plan are now verified, but billing, a staging domain, sealed shared variables, and the approved first apply/deploy remain incomplete. Historical credentials must be considered exposed and rotated if they were ever real.
+Official production deployment should not proceed yet because the full regression suite is failing, shared cache/production observability remain incomplete, backup restoration is unverified, and a historical local Git object contains previously committed secrets. Railway connectivity, billing controls, the staging domain, runtime variables, and the approved first deployment are verified. Historical credentials must still be considered exposed unless each affected credential has been rotated; the staging Django secret and the Gemini and TextBee credentials used here were confirmed rotated.
 
 The current five-digit Senior ID schema is internally consistent. The proposed Senior ID format change has not been implemented and must be treated as a separate, deliberate schema migration. Deployment may proceed later with the five-digit format only if that is an explicit product decision.
 
 ## Audit constraints and evidence
 
-No production data was accessed or changed. No migration, seed command, deployment, email, SMS, or Gemini request was executed. Automated tests were run with:
+No production data was accessed or changed, and no seed command, real email, real SMS, or Gemini generation request was executed. The authorized staging deployment did run migrations against a new empty Railway database. Automated tests were run with:
 
 ```bash
 GEMINI_ENABLED=False
@@ -61,17 +77,17 @@ The full-suite failures are not safe to dismiss. Early errors show announcement 
 | Beneficiary CSV validation | Passed focused checks | UTF-8, size, exact header, format, duplicate, registration, and spreadsheet-formula protections exist |
 | Bulk senior registration | Passed focused tests | Transactional creation, duplicate checks, expiring validation payload, invitation queue |
 | Duplicate prevention | Mostly passed | DB constraints, row locks, one dispatch per announcement/channel, case-insensitive benefit uniqueness; full suite still must pass |
-| Gemini | Configured locally; connectivity unverified | Enabled locally with key/model; only sanitized intent-classification text is sent; no live request made |
-| TextBee | Configured locally; owner live-tested | Explicit confirmation, outbox, uncertain-outcome protection, status sync, safe retry exist; Railway egress/device state unverified |
-| Transactional email | Prepared for Railway Hobby | Explicit `disabled`/`smtp`/`brevo` switch; Brevo HTTPS path is mocked and queue-safe; one owner-approved live Brevo test remains |
+| Gemini | **Staging ready** | Railway runtime is enabled/configured; rotated key and `gemini-3.1-flash-lite` passed a non-generating model metadata request; only sanitized intent-classification text is sent |
+| TextBee | **Staging ready; controlled recipients only** | Railway runtime and both workers are healthy; explicit confirmation, outbox, uncertain-outcome protection, status sync, and safe retry remain in force; no deployment-time SMS was sent |
+| Transactional email | **Staging ready; controlled recipients only** | Railway uses Brevo HTTPS with the invitation worker healthy; Gmail SMTP remains local; mocked provider/queue tests passed; no deployment-time email was sent |
 | PostgreSQL migrations | Passed locally | No pending migrations; migration `announcements.0002` requires PostgreSQL/PLpgSQL as intended |
 | Senior ID format | **Decision pending** | Schema, validators, CSV, snapshots, and constraints all enforce exactly five digits; no new-format migration exists |
-| Static files | Prepared for staging | WhiteNoise compressed manifest storage is configured; production-like collection/runtime verification remains required |
-| Uploaded/private media | Prepared for staging | `MEDIA_ROOT` is environment-driven; Railway volume must be mounted at `/app/private_media` and backup enabled |
-| Production web server | Prepared for staging | Gunicorn is pinned; one-worker staging start command and health check are documented |
+| Static files | **Passed staging** | WhiteNoise collection completed and representative senior/admin CSS assets returned HTTP 200 over HTTPS |
+| Uploaded/private media | **Mounted; persistence workflow unverified** | 1 GB Railway volume is mounted at `/app/private_media`; authenticated upload/redeploy verification still needs a fictional admin workflow; Hobby backups are unavailable |
+| Production web server | **Passed staging** | Gunicorn runs one replica; migrations completed and `/health/` passes Railway's health probe |
 | HTTPS/proxy security | Prepared for staging | Proxy header, HTTPS redirect, CSRF origins, secure cookies, and staged HSTS are environment-driven |
-| Railway variables/services | **Partially verified** | Existing `PADASIG` service found; PostgreSQL, volume, domain, and workers are absent; shared variables still must be entered and sealed before apply |
-| Backups and recovery | **Not configured/verified** | Database and private media require scheduled backups and a tested restore runbook |
+| Railway variables/services | **Passed staging** | Dedicated environment, public domain, PostgreSQL, private-media volume, and all three workers are healthy; GitHub automatic deployment was observed |
+| Backups and recovery | **Blocked on Hobby** | Railway UI requires Pro to create manual or scheduled volume backups; no upgrade was performed and restore remains unverified |
 | Accessibility | Partially verified | UI tests and accessible markup exist; no automated WCAG/axe result or production device matrix was found |
 
 ## Passed controls
