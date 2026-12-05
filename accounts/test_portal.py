@@ -150,6 +150,57 @@ class PortalTests(TestCase):
         self.assertContains(self.sign_in(), "Incorrect Senior ID or password. Please try again.")
         self.assertRedirects(self.sign_in(REMOTE_ADDR="192.0.2.20"), "/setup/password/")
 
+    @override_settings(TRUST_RAILWAY_PROXY_HEADERS=True)
+    def test_railway_proxy_separates_senior_device_ip_counters(self):
+        shared_proxy = "10.0.0.8"
+        for index, senior_id in enumerate(["99991", "99992", "99993", "99994", "99995"], start=1):
+            Client().post(
+                "/login/",
+                {"senior_id": senior_id, "password": "wrong"},
+                REMOTE_ADDR=shared_proxy,
+                HTTP_X_REAL_IP=f"192.0.2.{index}",
+            )
+        self.assertRedirects(
+            self.sign_in(Client(), REMOTE_ADDR=shared_proxy, HTTP_X_REAL_IP="198.51.100.20"),
+            "/setup/password/",
+        )
+
+    @override_settings(TRUST_RAILWAY_PROXY_HEADERS=False)
+    def test_untrusted_x_real_ip_cannot_bypass_senior_ip_limit(self):
+        shared_remote = "192.0.2.40"
+        for index, senior_id in enumerate(["99991", "99992", "99993", "99994", "99995"], start=1):
+            Client().post(
+                "/login/",
+                {"senior_id": senior_id, "password": "wrong"},
+                REMOTE_ADDR=shared_remote,
+                HTTP_X_REAL_IP=f"198.51.100.{index}",
+            )
+        self.assertContains(
+            self.sign_in(Client(), REMOTE_ADDR=shared_remote, HTTP_X_REAL_IP="203.0.113.50"),
+            "Incorrect Senior ID or password. Please try again.",
+        )
+
+    @override_settings(TRUST_RAILWAY_PROXY_HEADERS=True)
+    def test_spoofed_forwarded_for_and_invalid_real_ip_cannot_bypass_limit(self):
+        shared_proxy = "10.0.0.8"
+        for index, senior_id in enumerate(["99991", "99992", "99993", "99994", "99995"], start=1):
+            Client().post(
+                "/login/",
+                {"senior_id": senior_id, "password": "wrong"},
+                REMOTE_ADDR=shared_proxy,
+                HTTP_X_FORWARDED_FOR=f"198.51.100.{index}",
+                HTTP_X_REAL_IP="not-an-ip",
+            )
+        self.assertContains(
+            self.sign_in(
+                Client(),
+                REMOTE_ADDR=shared_proxy,
+                HTTP_X_FORWARDED_FOR="203.0.113.50",
+                HTTP_X_REAL_IP="not-an-ip",
+            ),
+            "Incorrect Senior ID or password. Please try again.",
+        )
+
     def test_language_toggle_and_safe_destination(self):
         self.client.post("/language/", {"language": "fil", "destination": "login"})
         response = self.client.get("/login/")

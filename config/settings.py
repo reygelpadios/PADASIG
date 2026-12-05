@@ -6,6 +6,15 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = config("SECRET_KEY")
 DEBUG = config("DEBUG", default=False, cast=bool)
 RAILWAY_PUBLIC_DOMAIN = config("RAILWAY_PUBLIC_DOMAIN", default="").strip()
+RAILWAY_ENVIRONMENT_NAME = config("RAILWAY_ENVIRONMENT_NAME", default="").strip()
+# Railway terminates public HTTP traffic at its edge and supplies X-Real-IP.
+# Trust that header only when the app is explicitly running behind Railway;
+# local or differently hosted deployments continue to use REMOTE_ADDR.
+TRUST_RAILWAY_PROXY_HEADERS = config(
+    "TRUST_RAILWAY_PROXY_HEADERS",
+    default=bool(RAILWAY_ENVIRONMENT_NAME and RAILWAY_PUBLIC_DOMAIN),
+    cast=bool,
+)
 ALLOWED_HOSTS = list(config("ALLOWED_HOSTS", default="127.0.0.1,localhost", cast=Csv()))
 if RAILWAY_PUBLIC_DOMAIN and RAILWAY_PUBLIC_DOMAIN not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)

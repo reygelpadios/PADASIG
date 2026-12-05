@@ -147,6 +147,24 @@ class OSCAFoundationTests(TestCase):
         self.assertContains(response, "Unable to sign in")
         self.assertNotIn("_auth_user_id", self.client.session)
 
+    @override_settings(TRUST_RAILWAY_PROXY_HEADERS=True)
+    def test_railway_proxy_separates_staff_device_ip_counters(self):
+        shared_proxy = "10.0.0.8"
+        for index in range(1, 6):
+            Client().post(
+                self.login_url,
+                {"username": f"unknown-{index}", "password": "wrong"},
+                REMOTE_ADDR=shared_proxy,
+                HTTP_X_REAL_IP=f"192.0.2.{index}",
+            )
+        response = Client().post(
+            self.login_url,
+            {"username": "publisher", "password": "TestSecret123!"},
+            REMOTE_ADDR=shared_proxy,
+            HTTP_X_REAL_IP="198.51.100.20",
+        )
+        self.assertRedirects(response, self.dashboard_url)
+
     def test_next_url_cannot_redirect_staff_outside_portal(self):
         response = self.client.post(self.login_url + "?next=https://example.org/", {"username": "publisher", "password": "TestSecret123!"})
         self.assertRedirects(response, self.dashboard_url)

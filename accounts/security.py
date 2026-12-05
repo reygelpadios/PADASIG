@@ -1,4 +1,6 @@
 from datetime import timedelta
+from ipaddress import ip_address
+
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import transaction
@@ -10,6 +12,27 @@ from .validators import normalize_senior_id
 
 def throttle_key(kind, value):
     return salted_hmac("padasig-login", f"{kind}:{value}", algorithm="sha256").hexdigest()
+
+
+def client_ip(request):
+    """Return a normalized client IP without trusting arbitrary proxy headers."""
+    candidate = request.META.get("REMOTE_ADDR", "").strip()
+    if settings.TRUST_RAILWAY_PROXY_HEADERS:
+        # Railway documents X-Real-IP as the original client address. Do not
+        # accept X-Forwarded-For: it is a chain and can contain client input.
+        railway_ip = request.META.get("HTTP_X_REAL_IP", "").strip()
+        if railway_ip and "," not in railway_ip:
+            candidate = railway_ip
+    try:
+        return ip_address(candidate).compressed
+    except ValueError:
+        # Missing or malformed trusted metadata must not collapse into an
+        # attacker-selected forwarded value.
+        remote_addr = request.META.get("REMOTE_ADDR", "").strip()
+        try:
+            return ip_address(remote_addr).compressed
+        except ValueError:
+            return "unknown"
 
 
 def authenticate_senior(request, senior_id, password):
@@ -24,7 +47,7 @@ def authenticate_with_throttle(request, kind, identifier, **credentials):
     now = timezone.now()
     window = timedelta(seconds=settings.LOGIN_LOCK_SECONDS)
     id_key = throttle_key(kind, identifier)
-    keys = sorted([id_key, throttle_key("ip", request.META.get("REMOTE_ADDR", "unknown"))])
+    keys = sorted([id_key, throttle_key("ip", client_ip(request))])
     with transaction.atomic():
         for key in keys:
             LoginThrottle.objects.get_or_create(key=key, defaults={"window_started_at": now})

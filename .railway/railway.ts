@@ -28,6 +28,7 @@ export default defineRailway((ctx) => {
     PADASIG_PUBLIC_BASE_URL: ctx.shared.PADASIG_PUBLIC_BASE_URL,
     DEBUG: "False",
     TRUST_PROXY_SSL_HEADER: "True",
+    TRUST_RAILWAY_PROXY_HEADERS: "True",
     SECURE_SSL_REDIRECT: "True",
     SECURE_HSTS_SECONDS: "300",
     SECURE_HSTS_INCLUDE_SUBDOMAINS: "False",
